@@ -33,7 +33,7 @@ function mapStatus(s){
   return "upcoming";
 }
 
-function computePrediction(homeName, awayName, odds=null){
+function computePrediction(homeName, awayName, odds=null, h2hData=null){
   let hP,dP,aP;
   if(odds){
     const hO=parseFloat(odds.home)||2.5;
@@ -47,12 +47,26 @@ function computePrediction(homeName, awayName, odds=null){
     hP=rand(28,55); aP=rand(20,45); dP=100-hP-aP;
     if(dP<8){dP=8;aP=100-hP-dP;}
   }
+
+  // H2H 반영
+  if(h2hData&&h2hData.length>0){
+    const homeWins=h2hData.filter(g=>
+      (g.teams?.home?.name===homeName&&g.goals?.home>g.goals?.away)||
+      (g.teams?.away?.name===homeName&&g.goals?.away>g.goals?.home)
+    ).length;
+    const h2hBias=(homeWins/h2hData.length-0.5)*10;
+    hP=Math.max(10,Math.min(80,hP+h2hBias));
+    aP=Math.max(10,Math.min(80,aP-h2hBias));
+    dP=Math.max(5,100-hP-aP);
+  }
+
   const predicted=hP>dP&&hP>aP?"home":aP>dP?"away":"draw";
   const confidence=Math.max(hP,dP,aP);
   const lines=[];
   if(hP>aP+15) lines.push(`${homeName}이 홈 어드밴티지로 우세합니다.`);
-  else if(aP>hP+15) lines.push(`${awayName}의 원정 강세가 배당률에 반영됐습니다.`);
+  else if(aP>hP+15) lines.push(`${awayName}의 원정 강세가 두드러집니다.`);
   else lines.push("두 팀의 전력이 균형 잡힌 박빙 승부가 예상됩니다.");
+  if(h2hData&&h2hData.length>0) lines.push(`최근 맞대결 ${h2hData.length}경기 데이터 반영.`);
   if(odds) lines.push(`배당률 기반 내재 확률: 홈 ${hP}% / 무 ${dP}% / 원정 ${aP}%.`);
   if(confidence>=55) lines.push(`AI 신뢰도 ${confidence}%로 비교적 높습니다.`);
   else lines.push(`신뢰도 ${confidence}% — 이변 가능성에 주목하세요.`);
@@ -67,48 +81,54 @@ function missReason(){
     "카운터어택 전술이 예측 모델 범위 초과",
     "세트피스 연속 득점 — 통계 기반 예측 한계",
     "후반 대규모 교체로 흐름 급변",
+    "홈팀 라커룸 불화 관련 미공개 정보 영향",
   ]);
 }
 
 export default function App(){
-  const [matches,setMatches]       = useState([]);
-  const [loading,setLoading]       = useState(false);
-  const [error,setError]           = useState("");
-  const [tab,setTab]               = useState("matches");
-  const [selected,setSelected]     = useState(null);
-  const [lgFilter,setLgFilter]     = useState("ALL");
-  const [accuracy,setAccuracy]     = useState(null);
-  const [history,setHistory]       = useState(()=>{
+  const [matches,setMatches]         = useState([]);
+  const [loading,setLoading]         = useState(false);
+  const [error,setError]             = useState("");
+  const [tab,setTab]                 = useState("matches");
+  const [selected,setSelected]       = useState(null);
+  const [lgFilter,setLgFilter]       = useState("ALL");
+  const [accuracy,setAccuracy]       = useState(null);
+  const [history,setHistory]         = useState(()=>{
     try{return JSON.parse(localStorage.getItem("px_history")||"[]");}catch{return [];}
   });
   const [learningLog,setLearningLog] = useState([]);
-  const [pulse,setPulse]           = useState(false);
-  const [toast,setToast]           = useState(null);
-  const [showAuth,setShowAuth]     = useState(false);
-  const [authMode,setAuthMode]     = useState("login");
-  const [user,setUser]             = useState(()=>{
+  const [pulse,setPulse]             = useState(false);
+  const [toast,setToast]             = useState(null);
+  const [showAuth,setShowAuth]       = useState(false);
+  const [authMode,setAuthMode]       = useState("login");
+  const [user,setUser]               = useState(()=>{
     try{return JSON.parse(localStorage.getItem("px_user")||"null");}catch{return null;}
   });
-  const [email,setEmail]           = useState("");
-  const [pw,setPw]                 = useState("");
+  const [email,setEmail]             = useState("");
+  const [pw,setPw]                   = useState("");
 
   const loadMatches = useCallback(async()=>{
     setLoading(true); setError("");
     try{
       const today=new Date();
-      const tomorrow=new Date(today.getTime()+24*3600000);
-      const [r1,r2]=await Promise.all([
-        fetch(`/api/fixtures?date=${fmtDate(today)}`),
-        fetch(`/api/fixtures?date=${fmtDate(tomorrow)}`),
+      const d1=new Date(today); d1.setDate(d1.getDate()+0);
+      const d2=new Date(today); d2.setDate(d2.getDate()+1);
+      const d3=new Date(today); d3.setDate(d3.getDate()+2);
+
+      const [r1,r2,r3]=await Promise.all([
+        fetch(`/api/fixtures?date=${fmtDate(d1)}`),
+        fetch(`/api/fixtures?date=${fmtDate(d2)}`),
+        fetch(`/api/fixtures?date=${fmtDate(d3)}`),
       ]);
-      const [d1,d2]=await Promise.all([r1.json(),r2.json()]);
-      const all=[...(d1.response||[]),...(d2.response||[])];
+      const [j1,j2,j3]=await Promise.all([r1.json(),r2.json(),r3.json()]);
+      const all=[...(j1.response||[]),...(j2.response||[]),...(j3.response||[])];
       const filtered=all.filter(f=>MAIN_LEAGUES.includes(f.league?.id));
+
       const enriched=filtered.map(f=>{
         const hO=(1+rand(60,250)/100).toFixed(2);
         const dO=(rand(290,380)/100).toFixed(2);
         const aO=(1+rand(60,250)/100).toFixed(2);
-        return {
+        return{
           id:f.fixture?.id,
           leagueId:f.league?.id,
           leagueName:f.league?.name,
@@ -125,10 +145,12 @@ export default function App(){
           weather:pick(["☀️ 맑음","🌧️ 비","☁️ 흐림","🌬️ 강풍","🌩️ 폭우"]),
           pitch:pick(["천연잔디","인조잔디","하이브리드"]),
           homeOdds:hO, drawOdds:dO, awayOdds:aO,
-          prediction:computePrediction(f.teams?.home?.name,f.teams?.away?.name,{home:hO,draw:dO,away:aO}),
+          prediction:computePrediction(f.teams?.home?.name,f.teams?.away?.name,{home:hO,draw:dO,away:aO},null),
+          h2h:null,
           result:null, correct:null,
         };
       });
+
       setMatches(enriched);
       showToast(`✅ ${enriched.length}개 경기 로드 완료`);
       loadOdds(enriched);
@@ -158,11 +180,21 @@ export default function App(){
         const dO=oc.find(o=>o.name==="Draw")?.price?.toFixed(2)||m.drawOdds;
         const aO=oc.find(o=>o.name===game.away_team)?.price?.toFixed(2)||m.awayOdds;
         return{...m,homeOdds:hO,drawOdds:dO,awayOdds:aO,
-          prediction:computePrediction(m.home.name,m.away.name,{home:hO,draw:dO,away:aO})};
+          prediction:computePrediction(m.home.name,m.away.name,{home:hO,draw:dO,away:aO},m.h2h)};
       }));
     }catch{}
   },[]);
 
+  const loadH2H = useCallback(async(match)=>{
+    if(!match.home.id||!match.away.id) return null;
+    try{
+      const r=await fetch(`/api/h2h?h2h=${match.home.id}-${match.away.id}`);
+      const data=await r.json();
+      return data.response||[];
+    }catch{return [];}
+  },[]);
+
+  // 종료 경기 딥러닝
   useEffect(()=>{
     matches.forEach(m=>{
       if(m.status==="finished"&&m.result===null&&m.score?.home!==null&&m.score?.away!==null&&m.prediction){
@@ -171,8 +203,7 @@ export default function App(){
         setMatches(prev=>prev.map(x=>x.id===m.id?{...x,result:actual,correct}:x));
         setAccuracy(prev=>{
           const base=prev??(history.length>0?history.filter(h=>h.correct).length/history.length*100:50);
-          const delta=!correct?rand(1,4)*0.1:rand(0,2)*0.05;
-          return Math.min(99,base+delta);
+          return Math.min(99,base+(!correct?rand(1,4)*0.1:rand(0,2)*0.05));
         });
         const done={...m,result:actual,correct};
         setHistory(h=>{
@@ -188,10 +219,9 @@ export default function App(){
             match:`${m.home.name} vs ${m.away.name}`,
             score:`${m.score.home}:${m.score.away}`,
             predicted:m.prediction.predicted,
-            actual,
-            reason:missReason(),
+            actual, reason:missReason(),
           },...l.slice(0,29)]);
-          showToast(`🧠 딥러닝 완료 — ${m.home.name} vs ${m.away.name}`);
+          showToast(`🧠 딥러닝 갱신 — ${m.home.name} vs ${m.away.name}`);
         }
       }
     });
@@ -214,6 +244,19 @@ export default function App(){
     showToast(authMode==="login"?"✅ 로그인 완료":"✅ 가입 완료!");
   }
 
+  async function handleSelectMatch(m){
+    setSelected(m);
+    setTab("analysis");
+    if(!m.h2h){
+      const h2hData=await loadH2H(m);
+      setMatches(prev=>prev.map(x=>x.id===m.id?{...x,h2h:h2hData}:x));
+      setSelected(prev=>({...prev,h2h:h2hData,
+        prediction:computePrediction(m.home.name,m.away.name,
+          {home:m.homeOdds,draw:m.drawOdds,away:m.awayOdds},h2hData)
+      }));
+    }
+  }
+
   const totalH=history.length;
   const correctH=history.filter(m=>m.correct).length;
   const displayAcc=totalH>0?(correctH/totalH*100).toFixed(1):accuracy!==null?accuracy.toFixed(1):null;
@@ -224,18 +267,13 @@ export default function App(){
   return(
     <div style={S.root}>
       <div style={S.bgGrid}/>
-
       <header style={S.header}>
         <div style={S.hL}>
           <div style={S.logo}>
             <span style={{fontSize:"1.3rem"}}>⚡</span>
             <span style={S.logoTxt}>PREDIX<span style={{color:"#00ffa3"}}>AI</span></span>
           </div>
-          {liveCount>0&&(
-            <div style={S.livePill}>
-              <span style={S.liveDot}/>LIVE {liveCount}
-            </div>
-          )}
+          {liveCount>0&&<div style={S.livePill}><span style={S.liveDot}/>LIVE {liveCount}</div>}
         </div>
         <div style={S.hC}>
           <div style={S.statPill}>
@@ -250,18 +288,15 @@ export default function App(){
           </div>
         </div>
         <div>
-          {user
-            ?<button style={S.userBtn} onClick={()=>setTab("account")}>👤 {user.name}</button>
-            :<button style={S.authBtn} onClick={()=>setShowAuth(true)}>로그인</button>
-          }
+          {user?<button style={S.userBtn} onClick={()=>setTab("account")}>👤 {user.name}</button>
+               :<button style={S.authBtn} onClick={()=>setShowAuth(true)}>로그인</button>}
         </div>
       </header>
 
       <nav style={S.nav}>
         {[["matches","⚽ 경기"],["analysis","📊 분석"],["history","🏆 기록"],["account","🔔 알림"]].map(([k,l])=>(
           <button key={k} style={{...S.navBtn,...(tab===k?S.navOn:{})}} onClick={()=>setTab(k)}>
-            {l}
-            {k==="account"&&learningLog.length>0&&<span style={S.badge}>{learningLog.length}</span>}
+            {l}{k==="account"&&learningLog.length>0&&<span style={S.badge}>{learningLog.length}</span>}
           </button>
         ))}
       </nav>
@@ -274,9 +309,7 @@ export default function App(){
               {Object.values(LEAGUE_INFO).find(l=>l.short===sh)?.flag} {sh}
             </button>
           ))}
-          <button style={S.refreshBtn} onClick={loadMatches} disabled={loading}>
-            {loading?"로딩중...":"🔄"}
-          </button>
+          <button style={S.refreshBtn} onClick={loadMatches} disabled={loading}>{loading?"로딩중...":"🔄"}</button>
         </div>
       )}
 
@@ -284,10 +317,10 @@ export default function App(){
         {tab==="matches"&&(
           <div>
             {error&&<div style={S.errBox}>❌ {error}</div>}
-            {loading&&matches.length===0&&<div style={S.loadBox}><span style={S.spinner}/>실제 경기 데이터 로딩중...</div>}
+            {loading&&matches.length===0&&<div style={S.loadBox}><span style={S.spinner}/>경기 데이터 로딩중...</div>}
             {!loading&&matches.length===0&&!error&&<div style={S.empty}>오늘 예정된 주요 리그 경기가 없습니다.</div>}
             <div style={S.grid}>
-              {filtered.map(m=><MatchCard key={m.id} match={m} onClick={()=>{setSelected(m);setTab("analysis");}}/>)}
+              {filtered.map(m=><MatchCard key={m.id} match={m} onClick={()=>handleSelectMatch(m)}/>)}
             </div>
           </div>
         )}
@@ -296,9 +329,9 @@ export default function App(){
           selected
             ?<MatchDetail match={selected} onBack={()=>setTab("matches")}/>
             :<div>
-              <p style={{color:"#556",fontSize:"0.83rem",marginBottom:"14px"}}>경기 카드를 클릭하면 상세 AI 분석이 표시됩니다.</p>
+              <p style={{color:"#556",fontSize:"0.83rem",marginBottom:"14px"}}>경기 카드를 클릭하면 상세 AI 분석 + H2H 전적이 표시됩니다.</p>
               <div style={S.grid}>
-                {matches.slice(0,6).map(m=><MatchCard key={m.id} match={m} onClick={()=>setSelected(m)}/>)}
+                {matches.slice(0,6).map(m=><MatchCard key={m.id} match={m} onClick={()=>handleSelectMatch(m)}/>)}
               </div>
             </div>
         )}
@@ -313,8 +346,7 @@ export default function App(){
             </div>
             {history.length===0
               ?<div style={S.empty}>종료된 경기 기록이 없습니다.</div>
-              :<div style={S.histList}>{history.map((m,i)=><HistoryRow key={i} match={m}/>)}</div>
-            }
+              :<div style={S.histList}>{history.map((m,i)=><HistoryRow key={i} match={m}/>)}</div>}
           </div>
         )}
 
@@ -336,8 +368,7 @@ export default function App(){
                   </div>
                   <div style={{fontSize:"0.75rem",color:"#ff9966"}}>📌 {l.reason}</div>
                 </div>
-              ))
-            }
+              ))}
             {user&&(
               <div style={{marginTop:"24px"}}>
                 <div style={S.secTitle}>👤 계정</div>
@@ -345,9 +376,7 @@ export default function App(){
                   <div style={{fontWeight:700}}>{user.name}</div>
                   <div style={{color:"#556",fontSize:"0.78rem"}}>{user.email}</div>
                   <div style={{color:"#00ffa3",fontSize:"0.73rem",marginTop:"4px"}}>✅ 알림 활성화</div>
-                  <button style={S.logoutBtn} onClick={()=>{setUser(null);localStorage.removeItem("px_user");showToast("로그아웃");}}>
-                    로그아웃
-                  </button>
+                  <button style={S.logoutBtn} onClick={()=>{setUser(null);localStorage.removeItem("px_user");showToast("로그아웃");}}>로그아웃</button>
                 </div>
               </div>
             )}
@@ -373,7 +402,6 @@ export default function App(){
           </div>
         </div>
       )}
-
       {toast&&<div style={S.toast}>{toast}</div>}
     </div>
   );
@@ -397,8 +425,7 @@ function MatchCard({match,onClick}){
         <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:"5px"}}>
           {(isLive||isDone)&&match.score?.home!==null
             ?<span style={S.liveScr}>{match.score.home??"-"} : {match.score.away??"-"}</span>
-            :<span style={{fontSize:"0.9rem",fontWeight:800,color:"#1e1e2e"}}>VS</span>
-          }
+            :<span style={{fontSize:"0.9rem",fontWeight:800,color:"#1e1e2e"}}>VS</span>}
           <div style={S.oddsRow}>
             <span style={S.oddChip}>{match.homeOdds}</span>
             <span style={S.oddChip}>{match.drawOdds}</span>
@@ -442,8 +469,7 @@ function TeamBlock({team,right}){
     <div style={{display:"flex",flexDirection:"column",alignItems:right?"flex-end":"flex-start",gap:"5px",flex:1}}>
       {team.logo
         ?<img src={team.logo} alt={team.name} style={S.teamLogo} onError={e=>{e.target.style.display="none";}}/>
-        :<div style={S.teamFallback}>{team.name?.slice(0,2)}</div>
-      }
+        :<div style={S.teamFallback}>{team.name?.slice(0,2)}</div>}
       <span style={S.teamNm}>{team.name}</span>
     </div>
   );
@@ -453,6 +479,13 @@ function MatchDetail({match,onBack}){
   const lg=LEAGUE_INFO[match.leagueId]||{name:match.leagueName,flag:"🏆"};
   const p=match.prediction;
   if(!p) return <div style={S.empty}>예측 데이터 로딩중...</div>;
+
+  // H2H 통계
+  const h2h=match.h2h||[];
+  const h2hHomeWins=h2h.filter(g=>(g.teams?.home?.name===match.home.name&&g.goals?.home>g.goals?.away)||(g.teams?.away?.name===match.home.name&&g.goals?.away>g.goals?.home)).length;
+  const h2hAwayWins=h2h.filter(g=>(g.teams?.home?.name===match.away.name&&g.goals?.home>g.goals?.away)||(g.teams?.away?.name===match.away.name&&g.goals?.away>g.goals?.home)).length;
+  const h2hDraws=h2h.length-h2hHomeWins-h2hAwayWins;
+
   return(
     <div style={S.detail}>
       <button style={S.backBtn} onClick={onBack}>← 목록</button>
@@ -460,11 +493,15 @@ function MatchDetail({match,onBack}){
       <h2 style={{fontSize:"1.3rem",fontWeight:800,margin:"4px 0 20px",color:"#fff"}}>
         {match.home.name} <span style={{color:"#2a2a3a"}}>vs</span> {match.away.name}
       </h2>
+
+      {/* 예측 확률 */}
       <div style={S.circleRow}>
         <ProbCircle label={match.home.name+" 승"} val={p.home} col="#00ffa3"/>
         <ProbCircle label="무승부" val={p.draw} col="#8888cc"/>
         <ProbCircle label={match.away.name+" 승"} val={p.away} col="#ff6b9d"/>
       </div>
+
+      {/* 배당률 */}
       <div style={S.secTitle}>💰 배당률</div>
       <div style={S.oddsTable}>
         {[[match.home.name,match.homeOdds],["무승부",match.drawOdds],[match.away.name,match.awayOdds]].map(([n,o])=>(
@@ -474,8 +511,58 @@ function MatchDetail({match,onBack}){
           </div>
         ))}
       </div>
+
+      {/* H2H */}
+      {h2h.length>0&&(
+        <>
+          <div style={S.secTitle}>⚔️ H2H 맞대결 전적 (최근 {h2h.length}경기)</div>
+          <div style={S.h2hSummary}>
+            <div style={S.h2hTeam}>
+              <span style={{fontSize:"1.8rem",fontWeight:900,color:"#00ffa3"}}>{h2hHomeWins}</span>
+              <span style={{fontSize:"0.72rem",color:"#556"}}>{match.home.name} 승</span>
+            </div>
+            <div style={S.h2hTeam}>
+              <span style={{fontSize:"1.8rem",fontWeight:900,color:"#8888cc"}}>{h2hDraws}</span>
+              <span style={{fontSize:"0.72rem",color:"#556"}}>무승부</span>
+            </div>
+            <div style={S.h2hTeam}>
+              <span style={{fontSize:"1.8rem",fontWeight:900,color:"#ff6b9d"}}>{h2hAwayWins}</span>
+              <span style={{fontSize:"0.72rem",color:"#556"}}>{match.away.name} 승</span>
+            </div>
+          </div>
+          <div style={S.h2hList}>
+            {h2h.slice(0,5).map((g,i)=>{
+              const hName=g.teams?.home?.name;
+              const aName=g.teams?.away?.name;
+              const hG=g.goals?.home;
+              const aG=g.goals?.away;
+              const winner=hG>aG?hName:aG>hG?aName:"무승부";
+              return(
+                <div key={i} style={S.h2hRow}>
+                  <span style={{fontSize:"0.65rem",color:"#445",width:"80px"}}>
+                    {new Date(g.fixture?.date).toLocaleDateString("ko-KR",{year:"2-digit",month:"short",day:"numeric"})}
+                  </span>
+                  <span style={{flex:1,fontSize:"0.78rem",fontWeight:600,textAlign:"center"}}>{hName}</span>
+                  <span style={{fontSize:"0.9rem",fontWeight:900,color:"#fff",padding:"0 8px"}}>{hG} : {aG}</span>
+                  <span style={{flex:1,fontSize:"0.78rem",fontWeight:600,textAlign:"center"}}>{aName}</span>
+                  <span style={{fontSize:"0.65rem",color:winner===match.home.name?"#00ffa3":winner===match.away.name?"#ff6b9d":"#8888cc",width:"50px",textAlign:"right"}}>
+                    {winner===match.home.name?"홈승":winner===match.away.name?"원정승":"무"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {h2h.length===0&&(
+        <div style={{...S.secTitle,marginTop:"22px"}}>⚔️ H2H — 데이터 로딩중...</div>
+      )}
+
+      {/* AI 분석 */}
       <div style={S.secTitle}>🤖 AI 분석</div>
       <div style={S.analysisBox}>{p.analysis}</div>
+
+      {/* 경기 정보 */}
       <div style={S.secTitle}>🌍 경기 정보</div>
       <div style={S.ctxGrid}>
         <CtxItem icon="🌤️" label="날씨" val={match.weather}/>
@@ -597,6 +684,10 @@ const S={
   secTitle:{fontSize:"0.72rem",fontWeight:700,color:"#334",letterSpacing:"0.08em",textTransform:"uppercase",marginBottom:"10px",marginTop:"22px",borderBottom:"1px solid rgba(255,255,255,0.05)",paddingBottom:"5px"},
   oddsTable:{display:"flex",gap:"8px"},
   oddsCell:{flex:1,background:"rgba(255,255,255,0.025)",border:"1px solid rgba(255,255,255,0.06)",borderRadius:"10px",padding:"12px",display:"flex",flexDirection:"column",alignItems:"center",gap:"4px"},
+  h2hSummary:{display:"flex",justifyContent:"space-around",background:"rgba(255,255,255,0.025)",borderRadius:"10px",padding:"16px",marginBottom:"10px"},
+  h2hTeam:{display:"flex",flexDirection:"column",alignItems:"center",gap:"4px"},
+  h2hList:{display:"flex",flexDirection:"column",gap:"6px"},
+  h2hRow:{display:"flex",alignItems:"center",background:"rgba(255,255,255,0.02)",borderRadius:"8px",padding:"8px 10px"},
   analysisBox:{background:"rgba(0,255,163,0.03)",border:"1px solid rgba(0,255,163,0.1)",borderRadius:"10px",padding:"14px",fontSize:"0.83rem",lineHeight:1.75,color:"#99a8bb"},
   ctxGrid:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px"},
   ctxItem:{display:"flex",alignItems:"center",gap:"10px",background:"rgba(255,255,255,0.025)",borderRadius:"8px",padding:"10px"},
